@@ -1,11 +1,28 @@
+/**
+ * Art filters: year and location filter fields for Finsweet CMS Filter (v1).
+ *
+ * Every project needs a hidden `fs-cmsfilter-field="year"` element for each
+ * year it ran, and the grid view also needs the locations from the list view.
+ * Webflow can't output either, so this script injects them and builds the year
+ * checkboxes before CMS Filter indexes the items.
+ *
+ * Collections with more than 100 items: Webflow renders at most 100 items per
+ * Collection List. Turn on pagination for both lists in Webflow and add
+ * Finsweet CMS Load (`fs-cmsload-element="list"`) to them. This script then
+ * waits until CMS Load has fetched every page, so the filters cover every item.
+ * Pages without CMS Load behave exactly as before.
+ */
 (function () {
   // DOM Selectors
   const SELECTORS = {
     yearFilterOption: "[data-year-filter-option]",
-    listItems: "[data-list-item]",
+    listItem: "[data-list-item]",
+    gridItem: "[data-grid-item]",
     zeroState: "[data-filter-zero-state]",
     listItemDetails: ".list-item_details-wrapper",
-    gridItem: "[data-grid-item]",
+    gridItemTags: ".tag",
+    locationField: '[fs-cmsfilter-field="location"]',
+    cmsLoadList: "[fs-cmsload-element]",
   };
 
   // DOM Utilities
@@ -22,6 +39,63 @@
     const fragment = document.createDocumentFragment();
     elements.forEach((element) => fragment.appendChild(element));
     return fragment;
+  };
+
+  const domReady = () =>
+    new Promise((resolve) => {
+      if (document.readyState !== "loading") resolve();
+      else document.addEventListener("DOMContentLoaded", resolve, { once: true });
+    });
+
+  // Finsweet Attributes (v1) utilities
+  const getAttributeScripts = (key) => [
+    ...document.querySelectorAll(`script[src*="@finsweet/attributes-${key}@"]`),
+  ];
+
+  // A script without fs-attributes-preventload initialises itself on Webflow ready.
+  const autoInitializes = (key) =>
+    getAttributeScripts(key).some((script) => script.getAttribute("fs-attributes-preventload") !== "true");
+
+  // Resolves true once a Finsweet script has run, false if it isn't on the page.
+  // Don't use fsAttributes.push to wait: it only fires after the attribute has
+  // initialised, and a callback pushed before the script registers is dropped.
+  const whenAttributeLoaded = (key) =>
+    new Promise((resolve) => {
+      if (window.fsAttributes?.[key]?.init) return resolve(true);
+
+      const scripts = getAttributeScripts(key);
+      if (!scripts.length) return resolve(false);
+
+      let failed = 0;
+      scripts.forEach((script) => {
+        script.addEventListener("load", () => resolve(true), { once: true });
+        script.addEventListener("error", () => ++failed === scripts.length && resolve(false), { once: true });
+      });
+    });
+
+  // CMS Load resolves only after it has fetched and added every paginated page.
+  const loadAllItems = async () => {
+    if (!document.querySelector(SELECTORS.cmsLoadList)) return;
+    if (!(await whenAttributeLoaded("cmsload"))) return;
+
+    const { cmsload } = window.fsAttributes;
+    await (autoInitializes("cmsload") ? cmsload.loading : cmsload.init());
+  };
+
+  // Items already in the DOM, plus every item held by a CMS list instance.
+  // The list instances also hold items CMS Load fetched but hasn't rendered,
+  // and items an active filter has taken out of the DOM.
+  const getItemElements = () => {
+    const elements = new Set(document.querySelectorAll(`${SELECTORS.listItem}, ${SELECTORS.gridItem}`));
+    const listInstances = window.fsAttributes?.cmscore?.listInstances?.values() || [];
+
+    for (const listInstance of listInstances) {
+      for (const { element } of listInstance.items) {
+        if (element.matches(`${SELECTORS.listItem}, ${SELECTORS.gridItem}`)) elements.add(element);
+      }
+    }
+
+    return [...elements];
   };
 
   // Year Utilities
@@ -86,62 +160,62 @@
     yearOption.remove();
   };
 
-  const processBlogItem = ({ slug, years, locations }) => {
-    const blogItem = document.querySelector(`${SELECTORS.gridItem}[data-item-slug="${slug}"]`);
-    if (!blogItem) return;
-
-    const container = blogItem.querySelector(".tag");
+  const processGridItem = (gridItem, { years, locations }) => {
+    const container = gridItem?.querySelector(SELECTORS.gridItemTags);
     if (!container) return;
 
     appendElements(container, years, "year");
     appendElements(container, locations, "location");
   };
 
-  const processListItems = () => {
-    const items = document.querySelectorAll(SELECTORS.listItems);
+  const processItems = (elements) => {
+    const listItems = elements.filter((element) => element.matches(SELECTORS.listItem));
+    const gridItemsBySlug = new Map();
     const years = new Set();
 
-    items.forEach((item) => {
+    elements.forEach((element) => {
+      const slug = element.getAttribute("data-item-slug");
+      if (element.matches(SELECTORS.gridItem) && !gridItemsBySlug.has(slug)) gridItemsBySlug.set(slug, element);
+    });
+
+    listItems.forEach((item) => {
       const slug = item.getAttribute("data-item-slug");
       const startYear = item.getAttribute("data-start-year");
       const endYear = item.getAttribute("data-end-year");
 
       const itemYears = createYearRange(startYear, endYear).filter(Boolean);
-      const locationElements = item.querySelectorAll('[fs-cmsfilter-field="location"]');
+      const locationElements = item.querySelectorAll(SELECTORS.locationField);
       const locations = Array.from(locationElements, (el) => el.textContent.trim());
 
-      const container = item.querySelector(SELECTORS.listItemDetails);
-      if (container) {
-        appendElements(container, itemYears, "year");
-      }
-
-      processBlogItem({ years: itemYears, slug, locations });
+      appendElements(item.querySelector(SELECTORS.listItemDetails), itemYears, "year");
+      processGridItem(gridItemsBySlug.get(slug), { years: itemYears, locations });
       itemYears.forEach((year) => years.add(year));
     });
 
     return Array.from(years);
   };
 
-  const initializeFilters = () => {
-    window.fsAttributes = window.fsAttributes || [];
-    window.fsAttributes.push([
-      "cmsfilter",
-      (filterInstances) => {
-        const [filterInstance] = filterInstances;
-        const zeroStateContainer = document.querySelector(SELECTORS.zeroState);
+  const initializeFilters = async () => {
+    await domReady();
 
-        const listYears = processListItems();
-        setYearOptions(listYears);
+    const filterLoaded = whenAttributeLoaded("cmsfilter");
+    await Promise.all([filterLoaded, loadAllItems()]);
 
-        if (filterInstance?.listInstance && zeroStateContainer) {
-          filterInstance.listInstance.on("renderitems", (renderedItems) => {
-            zeroStateContainer.style.display = renderedItems.length ? "none" : "block";
-          });
-        }
+    const listYears = processItems(getItemElements());
+    setYearOptions(listYears);
 
-        window.fsAttributes.cmsfilter.init();
-      },
-    ]);
+    if (!(await filterLoaded)) return;
+
+    // (Re)initialise so CMS Filter indexes the injected fields and the new year checkboxes.
+    const filterInstances = (await window.fsAttributes.cmsfilter.init()) || [];
+    const [filterInstance] = filterInstances;
+    const zeroStateContainer = document.querySelector(SELECTORS.zeroState);
+
+    if (filterInstance?.listInstance && zeroStateContainer) {
+      filterInstance.listInstance.on("renderitems", (renderedItems) => {
+        zeroStateContainer.style.display = renderedItems.length ? "none" : "block";
+      });
+    }
   };
 
   // Initialize

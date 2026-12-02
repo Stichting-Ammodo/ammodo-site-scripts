@@ -155,6 +155,15 @@ Handle content filtering with special focus on:
 Dependencies:
 - Webflow CMS Filter (fs-attributes)
 
+**More than 100 items (Art `/art/projects`).** Webflow renders at most 100 items per Collection List, so `filters.js` works together with Finsweet CMS Load (v1):
+- Turn on pagination (100 per page) on **both** Collection Lists in Webflow.
+- Add `fs-cmsload-element="list"`, `fs-cmsload-mode="render-all"` and `fs-cmsload-resetix="true"` to both list wrappers, next to `fs-cmsfilter-element="list"`.
+- Load `https://cdn.jsdelivr.net/npm/@finsweet/attributes-cmsload@1/cmsload.js` (async, without `fs-attributes-preventload`) in the page `<head>`.
+
+`filters.js` waits until CMS Load has fetched every page, then injects the year/location fields and (re)initialises CMS Filter. Pages without CMS Load behave as before.
+
+The Art site loads CMS Filter twice: once in the site-wide `<head>` (auto-init) and once in page code with `fs-attributes-preventload`. The site-wide copy still initialises the filter, so `preventload` has no effect. `filters.js` works either way. It always calls `cmsfilter.init()` itself after injecting the fields, so removing the site-wide copy later is safe.
+
 ### hide-date-seperator.js
 
 Simple utility that:
